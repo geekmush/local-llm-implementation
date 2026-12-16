@@ -41,14 +41,19 @@ jobs:
       - name: Build PDF
         run: make pdf
 
-      - name: Publish PDF to latest GitHub Release
+      - name: Publish CalVer GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest build/local-llm-implementation.pdf --clobber
-          else
-            gh release create latest build/local-llm-implementation.pdf \
-              --title "Latest PDF" \
-              --notes "Automated PDF build from main."
-          fi
+          BASE_TAG="$(date -u +%Y.%m.%d)"
+          TAG="${BASE_TAG}"
+          N=1
+          while git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; do
+            TAG="${BASE_TAG}.${N}"
+            N=$((N + 1))
+          done
+
+          gh release create "${TAG}" build/local-llm-implementation.pdf \
+            --target "${{ github.sha }}" \
+            --title "${TAG}" \
+            --generate-notes
