@@ -1,0 +1,23 @@
+# 2. Quantization Precision Explained: FP16 Full Precision vs. 4-Bit, 3-Bit, 2-Bit & 1-Bit
+
+Before running **Qwen4-35B-A3B** on an Apple Silicon runtime, the model's learned weights must be quantized—compressed from their original 16-bit floating-point training format (FP16 / BF16—where **FP16** is IEEE standard 16-bit half-precision and **BF16** / Brain Floating Point trades 3 bits of decimal precision for full 32-bit dynamic range to prevent numerical overflow during training; see the Reference chapter at the end of this guide for bit layouts) into lower-bit numerical representations. On Apple Silicon, where token generation speed is governed almost linearly by how many gigabytes must traverse the unified memory bus per forward pass, quantization simultaneously shrinks the RAM footprint and multiplies decode tok/s.
+
+However, aggressive bit reduction introduces a non-linear quality cliff. Note also that in **Qwen4-35B-A3B**, quantization compresses the **~35B transformer and MoE weights** (~70 GB at FP16 down to ~18 GB at 4-bit), whereas the **~11.5–12.8 GB per-layer n-gram lookup table** remains largely fixed in size across standard quants—accounting for the ~30–32 GB total 4-bit footprint.
+
+![LLM Quantization Spectrum: FP16 to 1-Bit](assets/images/image8.jpg)
+
+| Precision Format | Weight Bits | Qwen4-35B-A3B Total Footprint (Weights + N-Gram) | Quality & Reasoning Retention | Apple Silicon Hardware Fit & Practical Use Case |
+| :--- | :--- | :--- | :--- | :--- |
+| **FP16 / BF16** *(Uncompressed Baseline)* | 16-bit | **~82 GB** (~70 GB weights + ~12 GB n-gram) | **100% Baseline** | Exceeds 64GB Macs; requires a **96GB M5 Ultra** or **128GB M5 Max** and cuts decode speed roughly in half versus 4-bit with negligible perceptual gain over MXFP4. |
+| **4-Bit MLX / MXFP4** *(Golden Sweet Spot)* | 4-bit (block-scaled) | **~30–32 GB** (~18 GB weights + ~12 GB n-gram) | **~99% Retention** (near-lossless on code & reasoning) | **Recommended production target** for **64GB+ Macs**. Cuts weight traffic by ~4× over FP16 while preserving multi-step xhigh reasoning integrity. |
+| **3-Bit Quant** *(e.g., `oQ3e`)* | 3-bit | **~25–26 GB** (~14 GB weights + ~12 GB n-gram) | **~96–97% Retention** (minor nuance/syntax loss) | **Emergency tight-RAM fit** for 24GB–32GB Macs (such as the 32GB M6 Mac mini) to reduce SSD paging; slightly higher dequantization overhead and occasional edge-case syntax errors. |
+| **2-Bit Quant** *(e.g., `IQ2` / 2-bit MLX)* | 2-bit | **~21–22 GB** (~10 GB weights + ~12 GB n-gram) | **Severe Degradation** (high perplexity penalty) | **Not recommended for Qwen4-35B-A3B.** Squeezing already-sparse 3.8B active MoE experts to 2 bits causes frequent hallucinations, broken tool-call JSON, and collapsed reasoning chains. |
+| **1-Bit / Ternary Native** *(e.g., BitNet `b1.58`)* | 1-bit / 1.58-bit (-1, 0, +1) | **~4.5 GB** *(when trained natively from scratch)* | **High only if trained natively**; collapses if post-training quantized | **Specialized edge & massive-model niche** (see below)—cannot be applied losslessly to a standard pre-trained model like Qwen4-35B-A3B. |
+
+### Why & When Is a 1-Bit Quant Ever Useful?
+
+Post-training quantization (PTQ) of a standard FP16 model down to 1-bit destroys model intelligence because weights trained for continuous floating-point geometry lose too much representational resolution. However, **native 1-bit and 1.58-bit ternary architectures** (such as Microsoft's **BitNet b1.58**, where every weight is constrained during pre-training to `{-1, 0, +1}`) are uniquely valuable in three specific scenarios:
+
+- **Eliminating Floating-Point Matrix Multiplications:** Because every weight is `-1`, `0`, or `+1`, matrix multiplication collapses into simple **integer addition and subtraction** (`+` / `-`), eliminating expensive floating-point multiply-accumulate (MAC) operations and cutting compute energy consumption by up to **55–70%**.
+- **Ultra-Low-Power CPU & Edge Deployment:** Native 1-bit / 1.58-bit models run at high token speeds directly on **CPU cores** (including older Intel Macs, battery-constrained laptops, or mobile/edge hardware without large GPUs) because integer additions saturate CPU SIMD/AMX vector units with tiny memory footprints (~3–5 GB for a 20B–30B model).
+- **Fitting Frontier-Scale 400B–700B+ Models on Consumer Unified Memory:** At ~1.58 bits per parameter, a massive **400B+ parameter** model occupies roughly **~80–90 GB** of unified memory instead of ~800 GB—making it possible to run giant frontier-scale parameter counts locally on a single **128GB M5 Max** or **192GB+ Mac Studio** where even a 4-bit quant (~220+ GB) would exceed single-node RAM.
