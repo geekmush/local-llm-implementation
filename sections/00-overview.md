@@ -17,6 +17,8 @@ This guide provides a comprehensive workload-first analysis for deploying **Qwen
 [11. DeepSeek-V4.1-Flash-1214 on 2026 Mac mini & Mac Studio: Sizing & Performance Analysis](#deepseek-v4.1-flash-1214-on-2026-mac-mini-mac-studio-sizing-performance-analysis)  
 [12. DeepSeek-V4.1-Flash-1214 on Non-Mac Hardware: DGX Spark, Multi-GPU Workstations, AMD & eGPUs](#deepseek-v4.1-flash-1214-on-non-mac-hardware-dgx-spark-multi-gpu-workstations-amd-egpus)  
 [13. Hybrid Disaggregated Clusters: Combining NVIDIA DGX Spark (Prefill) + Apple Mac Studio (Decode)](#hybrid-disaggregated-clusters-combining-nvidia-dgx-spark-prefill-apple-mac-studio-decode)  
+[14. Multi-User & Concurrent Agent Scaling on Non-Mac Platforms (DGX Spark, AMD Strix Halo & Workstation GPUs)](#multi-user-concurrent-agent-scaling-on-non-mac-platforms-dgx-spark-amd-strix-halo-workstation-gpus)  
+[15. Multi-User & Concurrent Agent Scaling on Hybrid Clusters & eGPU Solutions](#multi-user-concurrent-agent-scaling-on-hybrid-clusters-egpu-solutions)  
 [Appendix A: Side Exercise — Should You Build a Mixed Apple Hardware 2-Node Cluster?](#appendix-a-side-exercise-should-you-build-a-mixed-apple-hardware-2-node-cluster)  
 [Appendix B: Side Exercise — Adding External GPUs (eGPUs): RTX 5090 & RTX 3090 Builds vs. Apple Silicon Reality Check](#appendix-b-side-exercise-adding-external-gpus-egpus-rtx-5090-rtx-3090-builds-vs.-apple-silicon-reality-check)  
 [Appendix C: Side Exercise — Training & Fine-Tuning Open-Weight Models Locally (Process, Portability & Mistake Recovery)](#appendix-c-side-exercise-training-fine-tuning-open-weight-models-locally-process-portability-mistake-recovery)  
