@@ -67,14 +67,14 @@ echo "Assembled ${#SECTION_FILES[@]} markdown files into ${COMBINED_MD}"
 # 3. pandoc -> xelatex / lualatex / pdflatex
 if command -v uv >/dev/null 2>&1; then
   echo "Building PDF via pandoc + weasyprint (uv)..."
-  pandoc "${COMBINED_MD}" -f markdown -t html5 -s --math-method=mathml --resource-path="${ROOT_DIR}" -c "${CSS_FILE}" -o "${TEMP_HTML}"
+  pandoc "${COMBINED_MD}" -f markdown -t html5 -s --mathml --resource-path="${ROOT_DIR}" -c "${CSS_FILE}" -o "${TEMP_HTML}"
   if ! uv run --offline --with weasyprint python3 -c "import sys, weasyprint; weasyprint.HTML(sys.argv[1], base_url=sys.argv[3]).write_pdf(sys.argv[2])" "${TEMP_HTML}" "${OUTPUT_PDF}" "${ROOT_DIR}" 2>/dev/null; then
     uv run --with weasyprint python3 -c "import sys, weasyprint; weasyprint.HTML(sys.argv[1], base_url=sys.argv[3]).write_pdf(sys.argv[2])" "${TEMP_HTML}" "${OUTPUT_PDF}" "${ROOT_DIR}"
   fi
   rm -f "${TEMP_HTML}"
 elif command -v weasyprint >/dev/null 2>&1; then
   echo "Building PDF via pandoc + weasyprint..."
-  pandoc "${COMBINED_MD}" -f markdown -t html5 -s --math-method=mathml --resource-path="${ROOT_DIR}" -c "${CSS_FILE}" -o "${TEMP_HTML}"
+  pandoc "${COMBINED_MD}" -f markdown -t html5 -s --mathml --resource-path="${ROOT_DIR}" -c "${CSS_FILE}" -o "${TEMP_HTML}"
   weasyprint "${TEMP_HTML}" "${OUTPUT_PDF}"
   rm -f "${TEMP_HTML}"
 elif command -v xelatex >/dev/null 2>&1; then
