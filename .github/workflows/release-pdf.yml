@@ -1,0 +1,54 @@
+name: Build and Publish PDF
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "sections/**"
+      - "assets/**"
+      - "styles/**"
+      - "scripts/**"
+      - "Makefile"
+      - ".github/workflows/release-pdf.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-pdf:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pandoc and WeasyPrint system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pandoc \
+            libpango-1.0-0 \
+            libpangocairo-1.0-0 \
+            libgdk-pixbuf2.0-0 \
+            libffi-dev \
+            shared-mime-info \
+            fonts-dejavu-core
+
+      - name: Install uv
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+
+      - name: Build PDF
+        run: make pdf
+
+      - name: Publish PDF to latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest build/local-llm-implementation.pdf --clobber
+          else
+            gh release create latest build/local-llm-implementation.pdf \
+              --title "Latest PDF" \
+              --notes "Automated PDF build from main."
+          fi

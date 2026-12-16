@@ -1,6 +1,10 @@
 # Local LLM Implementation
 
-Technical documentation and reference architecture for implementing, quantizing, and serving large language models locally (`Qwen4-35B-A3B` on Apple Silicon, Thunderbolt 5 RDMA clusters, eGPU comparisons, and local fine-tuning).
+Technical documentation and reference architecture for implementing, quantizing, and serving large language models locally (`Qwen4-35B-A3B` and `DeepSeek-V4.1-Flash-1214` on Apple Silicon, Thunderbolt 5 RDMA clusters, NVIDIA DGX Spark, eGPU comparisons, and local fine-tuning).
+
+## Download PDF
+
+The compiled PDF (`local-llm-implementation.pdf`) is published under **Releases** (automatically rebuilt on every push to `main` via `.github/workflows/release-pdf.yml`, keeping binary diffs out of Git history).
 
 ## Repository Structure
 
