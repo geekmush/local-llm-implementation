@@ -20,7 +20,7 @@ This guide provides a comprehensive workload-first analysis for deploying **Qwen
 [14. Multi-User & Concurrent Agent Scaling on Non-Mac Platforms (DGX Spark, AMD Strix Halo & Workstation GPUs)](#multi-user-concurrent-agent-scaling-on-non-mac-platforms-dgx-spark-amd-strix-halo-workstation-gpus)  
 [15. Multi-User & Concurrent Agent Scaling on Hybrid Clusters & eGPU Solutions](#multi-user-concurrent-agent-scaling-on-hybrid-clusters-egpu-solutions)  
 [Appendix A: Side Exercise — Should You Build a Mixed Apple Hardware 2-Node Cluster?](#appendix-a-side-exercise-should-you-build-a-mixed-apple-hardware-2-node-cluster)  
-[Appendix B: Side Exercise — Adding External GPUs (eGPUs): RTX 5090 & RTX 3090 Builds vs. Apple Silicon Reality Check](#appendix-b-side-exercise-adding-external-gpus-egpus-rtx-5090-rtx-3090-builds-vs.-apple-silicon-reality-check)  
+[Appendix B: Side Exercise — Adding External GPUs (eGPUs): Consumer & Workstation Builds (24GB–96GB) vs. Apple Silicon Reality Check](#appendix-b-side-exercise-adding-external-gpus-egpus-consumer-workstation-builds-24gb96gb-vs.-apple-silicon-reality-check)  
 [Appendix C: Side Exercise — Training & Fine-Tuning Open-Weight Models Locally (Process, Portability & Mistake Recovery)](#appendix-c-side-exercise-training-fine-tuning-open-weight-models-locally-process-portability-mistake-recovery)  
 [Appendix D: Side Exercise — Cross-Platform Deployment & Build Support (Linux & Windows vs. macOS)](#appendix-d-side-exercise-cross-platform-deployment-build-support-linux-windows-vs.-macos)  
 [Reference: Floating-Point Formats Explained (FP32 vs. FP16 vs. BF16)](#reference-floating-point-formats-explained-fp32-vs.-fp16-vs.-bf16)

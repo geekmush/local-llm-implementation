@@ -57,18 +57,31 @@ A single 128GB DGX Spark cannot hold DeepSeek-V4.1-Flash-1214's ~140–160 GB 20
 
 ## Can an External GPU (eGPU) Replace a DGX Spark for Prefill Duties?
 
-A natural follow-up is whether an external GPU—such as an **RTX 5090 (32 GB)** or **RTX 3090 (24 GB)**—can serve as the prefill front-end for a Mac Studio instead of a DGX Spark, and whether faster transports (**Thunderbolt 4** vs. **Thunderbolt 5** vs. **OCuLink**) change the outcome.
+A natural follow-up is whether an external GPU—ranging from consumer cards like an **RTX 5090 (32 GB)** to high-VRAM workstation GPUs (**48 GB–96 GB**)—can serve as the prefill front-end for a Mac Studio instead of a DGX Spark, and whether faster transports (**Thunderbolt 4** vs. **Thunderbolt 5** vs. **OCuLink**) change the outcome.
 
 ![External GPU (eGPU) Prefill Reality Check: TB4 vs. TB5 vs. OCuLink](assets/images/image36.jpg)
 
 | Transport Interface | Real-World Payload Bandwidth | macOS Support | Effect on DeepSeek-V4.1-Flash-1214 Prefill | Effect on Qwen4-35B-A3B Prefill |
 | :--- | :--- | :--- | :--- | :--- |
-| **Thunderbolt 4 / USB4** (PCIe 3.0 ×4) | **~3.5–4.0 GB/s** | Native | ❌ Fails (~140–160 GB encoder spills over cable; <100–200 tok/s) | Fits in 24–32 GB (0 weight spill); ~0.9 s KV transfer @ 32K |
-| **Thunderbolt 5** (PCIe 4.0 ×4) | **~5.5–6.5 GB/s** | Native | ❌ Fails (~140–160 GB encoder spills over cable; <150–250 tok/s) | Fits in 24–32 GB (0 weight spill); ~0.5 s KV transfer @ 32K |
-| **OCuLink** (PCIe 4.0 ×4 native) | **~7.0–7.5 GB/s** | **None** (Linux/Win only) | ❌ Fails (even 96GB RTX PRO 6000 spills 140–160 GB encoder) | Fits in 24–32 GB; ~0.4 s KV transfer (if hosted on Linux) |
+| **Thunderbolt 4 / USB4** (PCIe 3.0 ×4) | **~3.5–4.0 GB/s** | Native | ❌ Fails (~140–160 GB encoder spills over cable; <100–200 tok/s) | Fits in 32–96 GB (0 weight spill); ~0.9 s KV transfer @ 32K |
+| **Thunderbolt 5** (PCIe 4.0 ×4) | **~5.5–6.5 GB/s** | Native | ❌ Fails (~140–160 GB encoder spills over cable; <150–250 tok/s) | Fits in 32–96 GB (0 weight spill); ~0.5 s KV transfer @ 32K |
+| **OCuLink** (PCIe 4.0 ×4 native) | **~7.0–7.5 GB/s** | **None** (Linux/Win only) | ❌ Fails (even 96GB RTX PRO 6000 spills 140–160 GB encoder) | Fits in 32–96 GB; ~0.4 s KV transfer (if hosted on Linux) |
 
-* **Why Transport Doesn't Save eGPUs on DeepSeek-V4.1-Flash-1214:** The primary bottleneck is the **24–32 GB VRAM wall**, not just the cable. Even over native OCuLink (~7.5 GB/s), a 32GB RTX 5090 (or even a 96GB RTX PRO 6000) cannot hold DeepSeek's ~140–160 GB 20-layer Causal Encoder. Streaming weights across the link on every forward pass drops prefill below **100–250 tok/s**—roughly **10× slower** than an M5 Ultra Mac Studio's internal GPU (~2,200 tok/s).
-* **Why macOS Blocks eGPU Prefill on Qwen4-35B-A3B:** Unlike DeepSeek, Qwen4-35B-A3B's **18.5 GiB EXL3 4bpw + PHOTON v3** payload fits completely inside 24–32 GB VRAM, so zero weights cross the cable during prefill (making TB4 vs. TB5 vs. OCuLink largely irrelevant to prefill compute). However, **macOS cannot run CUDA, `ExLlamaV3`, or `PHOTON v3`**—leaving a Mac-attached eGPU stuck on TinyGPU (`DEV=NV`), which lacks both fused prefill kernels and a KV handoff into MLX/Splash. To use an eGPU for Qwen4 prefill (~8.7K–14K tok/s), it must be attached to a **Linux/Windows host** (via OCuLink or TB5) and pass its KV cache over 10GbE, which incurs the same cross-vendor KV-translation hurdle as a DGX Spark without the Spark's 128 GB unified memory.
+### High-VRAM (>32 GB) eGPU Options & December 2026 Pricing
+
+Stepping up from 32 GB to **48 GB–96 GB workstation GPUs** eliminates the 32 GB KV-cache cliff on Qwen4-35B-A3B (unlocking 200K–400K context on Linux), but introduces **enclosure power limits** and steep **price/performance trade-offs** compared to Apple Silicon:
+
+| eGPU Card & Memory | Est. Card / Total Rig Cost (w/ ~\$600 Dock+PSU) | TDP & Enclosure Fit | Qwen4 Max Context & Prefill | DeepSeek-V4.1 Status & Value Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| **RTX 5090 (32 GB GDDR7)** *(Baseline)* | ~\$2,900 / **~\$3,500** | 575 W (Open dock + ATX PSU) | **16K–128K max** (~10.5K tok/s) | ❌ Fails; best short-context `tok/s per $1K`, OOMs at 200K. |
+| **RTX PRO 5000 Blackwell (48 GB ECC)** | \$7,200–\$7,450 / **~\$7,800–\$8,050** | **300 W** (Fits closed TB4/TB5 dock) | **200K max** (~9.5K tok/s) | ❌ Fails; cleanest 48GB closed-box eGPU, but **\$2.3K–\$2.6K more** than a 96GB M5 Ultra. |
+| **RTX A6000 (48 GB GDDR6, Pre-Owned)** | ~\$4,500–\$5,770 / **~\$5,100** | **300 W** (Fits closed TB4/TB5 dock) | **200K max** (~5.5K tok/s) | ❌ Fails; cheapest 48GB option, but 768 GB/s bus trails RTX 5090 & M5 Ultra. |
+| **RTX PRO 6000 Blackwell (96 GB ECC)** | \$15,249–\$16,000 / **~\$15,850–\$16,600** | **600 W** (Open OCuLink dock + 850W+ PSU) | **400K max** (~13.5K tok/s) | ❌ Fails; costs more than **2× 96GB M5 Ultras (\$10,998)** while still spilling DeepSeek. |
+
+*(The **RTX 6000 Ada 48GB** at ~\$7,000–\$9,540+ is superseded by the RTX PRO 5000 Blackwell at similar cost, while the **AMD Radeon PRO W7900 48GB** at ~\$3,999 is Linux ROCm-only with weaker prefill.)*
+
+* **Why Even 96 GB Doesn't Save eGPUs on DeepSeek-V4.1-Flash-1214:** Even on a **96GB RTX PRO 6000** over native OCuLink (~7.5 GB/s), DeepSeek's ~140–160 GB 20-layer Causal Encoder cannot fit in VRAM. Streaming weights across the link on every forward pass drops prefill below **100–250 tok/s**—roughly **10× slower** than an M5 Ultra Mac Studio's internal GPU (~2,200 tok/s).
+* **Why macOS Blocks eGPU Prefill on Qwen4-35B-A3B:** Unlike DeepSeek, Qwen4-35B-A3B's **18.5 GiB EXL3 4bpw + PHOTON v3** payload fits inside 32–96 GB VRAM, so zero weights cross the cable during prefill. However, **macOS cannot run CUDA, `ExLlamaV3`, or `PHOTON v3`**—leaving a Mac-attached eGPU stuck on TinyGPU (`DEV=NV`), which lacks both fused prefill kernels and a KV handoff into MLX/Splash. To use any 32–96 GB eGPU for Qwen4 prefill (~5.5K–13.5K tok/s), it must be attached to a **Linux/Windows host** (via OCuLink or TB5) and pass its KV cache over 10GbE, incurring the same cross-vendor KV-translation hurdle as a DGX Spark.
 
 ## Practical Recommendation: When to Go Hybrid vs. Homogeneous
 

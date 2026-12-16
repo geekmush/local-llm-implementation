@@ -1,42 +1,49 @@
 # 14. Multi-User & Concurrent Agent Scaling on Non-Mac Platforms (DGX Spark, AMD Strix Halo & Workstation GPUs)
 
-Section 5 analyzed how **1, 2, 3, and 4+ concurrent users or IDE agents** scale on Apple Silicon. Applying the same continuous-batching framework—**amortized weight reads vs. linear KV cache growth** and **bandwidth walls vs. capacity walls**—to **NVIDIA DGX Spark**, **AMD Strix Halo**, and **discrete workstation GPUs** reveals sharp crossovers between single-agent speed, 240K deep-context capacity, and prefill contention.
+Section 5 established two core concurrency laws on Apple Silicon: (1) **Amortized weight reads vs. linear KV cache growth**, and (2) **MoE expert-routing saturation + speculative-decoding batching falloff** at 4+ concurrent agents. Applying that same methodology to **NVIDIA DGX Spark**, **AMD Strix Halo**, and **discrete workstation GPUs**—across both **1–16 concurrent agents** and **200K–1M ultra-long context windows**—shows where narrow unified-memory buses plateau and where high-bandwidth GDDR7 or pooled RDMA clusters pull ahead.
 
 ---
 
-## 1. Non-Mac Concurrency Scaling on Qwen4-35B-A3B (1 to 4+ Agents)
+## 1. Non-Mac Concurrency Scaling on Qwen4-35B-A3B (1 to 5 Agents)
 
-When serving **Qwen4-35B-A3B** (4-bit / EXL3 4bpw, ~18.5–32 GB weights; ~2.0–3.2 GB KV per 16K–32K lane; ~18–20 GB KV per 240K lane) under continuous batching, non-Mac platforms split into three distinct behavioral profiles:
+On **Qwen4-35B-A3B** (~18.5–32 GB weights; ~2.0–3.2 GB KV per 16K–32K lane; ~18–20 GB KV per 240K lane), platforms with narrower memory buses (**DGX Spark at 273 GB/s** and **AMD Strix Halo at ~256 GB/s**) behave just like Section 5's **64GB Mac mini M5 Pro (307 GB/s)**: as concurrency climbs to 3–5 agents, different agents activate different routed experts on every step while speculative decoding (`DFlash2` / `MTP`) loses batching efficiency. Aggregate throughput plateaus past 3 agents, and **per-user answer speed** drops sharply (~1/N):
 
-![Non-Mac Concurrency Scaling: Qwen4-35B-A3B (1 to 4+ Agents)](assets/images/image37.jpg)
+![Non-Mac Concurrency Scaling: Qwen4-35B-A3B (1 to 5 Agents)](assets/images/image37.jpg)
 
-| Platform & Memory Tier | Memory Bus & Free KV Headroom | 1 Agent (Single Lane) | 2 Concurrent Agents | 3 Concurrent Agents | 4 Concurrent Agents | 5+ Agents & 240K Context Limit |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1× NVIDIA DGX Spark (128GB)** (GB10, 1 PFLOP FP4) | **273 GB/s** (~80+ GB free KV) | **~85 tok/s** (~85 / agent) | **~108 tok/s** (~54 / agent) | **~128 tok/s** (~43 / agent) | **~145 tok/s** (~36 / agent) | **Bandwidth-bound, capacity-rich:** Holds **4× 240K lanes** with zero KV eviction and crushes prefill stalls (~5K–7K tok/s), but 273 GB/s bus drops per-agent decode below ~30 tok/s at 5+ agents. |
-| **1× AMD Strix Halo (128GB)** (Ryzen AI Max+ 395) | **~256 GB/s** (~80+ GB free KV) | **~72 tok/s** (~72 / agent) | **~90 tok/s** (~45 / agent) | **~106 tok/s** (~35 / agent) | **~120 tok/s** (~30 / agent) | **Capacity-rich, prefill-slow:** Holds **4× 240K lanes**, but ~256 GB/s bus and ~1.2K tok/s prefill make 64K+ cold prompts stall other active agents for ~45–55 s. |
-| **1× RTX 5090 Workstation (32GB)** (EXL3 4bpw + PHOTON v3) | **1,792 GB/s** (~11 GB free KV) | **~310 tok/s** (~310 / agent) | **~345 tok/s** (~173 / agent) | **~370 tok/s** (~123 / agent) | **~390 tok/s** (~98 / agent @ 16K) | **Hard 32GB VRAM wall:** Fast for 1–4 short 16K agents, but **0× 240K lanes** fit in VRAM (1× 128K lane max before host-RAM KV spill collapses speed). |
-| **1× RTX PRO 6000 Blackwell (96GB)** (ECC GDDR7, PCIe 5.0) | **1,792 GB/s** (~74 GB free KV) | **~335 tok/s** (~335 / agent) | **~440 tok/s** (~220 / agent) | **~530 tok/s** (~177 / agent) | **~600 tok/s** (~150 / agent) | **Single-node concurrency champion:** Holds **3–4× 240K lanes** simultaneously while delivering ~150 tok/s per agent and ~10K+ tok/s prefill (~4–6 s for 64K spikes). |
-
-### Key Takeaways for Qwen4-35B-A3B Concurrency
-* **DGX Spark vs. Mac Studio (`128GB M5 Max` / `96GB M5 Ultra`):** A single 128GB DGX Spark matches the **128GB M5 Max** on 240K context capacity (4 full lanes) at roughly half the price of a 96GB Ultra (~$5.9K–$6.9K), but its 273 GB/s memory bus yields **~36 tok/s per agent** at 4 concurrent agents versus **~80 tok/s** on 128GB M5 Max and **~123 tok/s** on 96GB M5 Ultra. Where the Spark wins is **prefill isolation**: a 64K cold prompt clears in ~9–12 s on Spark vs. ~21 s on M5 Max.
-* **The 32GB Consumer GPU Trap (`RTX 5090`):** Despite 1,792 GB/s GDDR7 bandwidth, 18.5 GiB of EXL3 weights leaves only ~11 GB for KV cache. It is blazing fast for 1–4 short-context (8K–16K) coding agents, yet immediately hits a VRAM wall on 2+ deep-repository (128K–240K) agents.
-* **Workstation Dominance (`RTX PRO 6000 96GB`):** Combining 1,792 GB/s bandwidth with ~74 GB of free KV headroom allows a single RTX PRO 6000 (~$10K–$12K) to outperform even the 96GB M5 Ultra across 4 concurrent agents (~150 vs. ~123 tok/s per agent) with half the prefill stall time.
+| Platform & Memory Tier | Memory Bus & Free KV | Prefill Rate (64K TTFT) | 1 Agent | 2 Agents | 3 Agents | 4 Agents | 5 Agents & Scaling Bottleneck |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **1× NVIDIA DGX Spark (128GB)** (GB10, 1 PFLOP FP4) | **273 GB/s** (~80+ GB free KV) | **~6,000 tok/s** (~11 s) | **~85 tok/s** (85 / agent) | **~98 tok/s** (49 / agent) | **~106 tok/s** (35 / agent) | **~110 tok/s** (28 / agent) | **~108 tok/s** (22 / agent) — **Bandwidth-bound, capacity-rich:** Holds **4× 240K lanes** with zero KV eviction and crushes prefill stalls, but 273 GB/s bus + fading speculative decode cap aggregate output past 3 agents. |
+| **1× AMD Strix Halo (128GB)** (Ryzen AI Max+ 395) | **~256 GB/s** (~80+ GB free KV) | **~1,200 tok/s** (~53 s) | **~72 tok/s** (72 / agent) | **~82 tok/s** (41 / agent) | **~88 tok/s** (29 / agent) | **~91 tok/s** (23 / agent) | **~89 tok/s** (18 / agent) — **Capacity-rich, prefill-slow:** Holds **4× 240K lanes**, but ~256 GB/s bus drops per-agent speed below 20 tok/s at 5 agents while 64K cold prompts stall active lanes for ~53 s. |
+| **1× RTX 5090 Workstation (32GB)** (EXL3 4bpw + PHOTON v3) | **1,792 GB/s** (~11 GB free KV) | **~11,500 tok/s** (~5.5 s) | **~310 tok/s** (310 / agent) | **~345 tok/s** (173 / agent) | **~368 tok/s** (123 / agent) | **~382 tok/s** (96 / agent @ 16K) | **~375 tok/s** (75 / agent @ 16K) — **Hard 32GB VRAM wall:** Fast for 1–4 short 16K agents, but **0× 240K lanes** fit in VRAM (1× 128K lane max before host-RAM KV spill collapses speed). |
+| **1× RTX PRO 6000 Blackwell (96GB)** (ECC GDDR7, PCIe 5.0) | **1,792 GB/s** (~74 GB free KV) | **~11,000 tok/s** (~5.8 s) | **~335 tok/s** (335 / agent) | **~440 tok/s** (220 / agent) | **~530 tok/s** (177 / agent) | **~590 tok/s** (148 / agent) | **~620 tok/s** (124 / agent) — **Single-node concurrency champion:** Holds **3–4× 240K lanes** simultaneously at ~124–148 tok/s per agent with sub-6 s prefill spikes. |
 
 ---
 
-## 2. Clustered Non-Mac Concurrency on DeepSeek-V4.1-Flash-1214 (1 to 16 Agents)
+## 2. Long-Context Scaling (200K, 400K & 1M Tokens) & Price/Performance on Qwen4-35B-A3B
 
-Unlike Qwen4-35B-A3B (~18–20 GB KV per 240K lane), **DeepSeek-V4.1-Flash-1214** compresses its global KV cache via CSA2 + FP4 to **890 bytes/token**—just **~0.21 GB per 240K-token agent** (~90× smaller than Qwen4). Consequently, multi-agent scaling on 3–4× Spark or 3–4× RTX PRO 6000 clusters is **never KV-capacity-bound**; it is governed by **MoE expert-routing saturation** (6 of 384 routed experts active per token, approaching dense reads across 8–16 agents) and **cluster interconnect RDMA latency**:
+Mirroring Section 8's ultra-long-context analysis on Mac, **Qwen4-35B-A3B's** linear KV growth (~18 GB at 200K, ~36 GB at 400K, ~85–90 GB at 1M) creates an immediate split between **prefill speed** and **decode cost efficiency**:
 
-![Clustered DeepSeek-V4.1-Flash-1214 Concurrency (1 to 16 Agents)](assets/images/image38.jpg)
+![Non-Mac Long-Context Prefill TTFT (32K–1M) & Price/Performance: Qwen4-35B-A3B](assets/images/image38.jpg)
 
-| Non-Mac Cluster Config | Interconnect & KV Headroom | 1 Agent | 2 Concurrent Agents | 4 Concurrent Agents | 8–16 Concurrent Agents | Scaling Bottleneck & Practicality |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **4× AMD Strix Halo** (512GB pooled, 1,024 GB/s) | **USB4 / 10GbE TCP** (No RDMA; ~180+ GB free) | **18–30 tok/s** (~18–30 / agent) | **~24–38 tok/s** (~12–19 / agent) | **~32–48 tok/s** (~8–12 / agent) | **~40–60 tok/s** (~3–7 / agent) | **TCP/IP all-reduce penalty:** Lack of hardware RDMA adds ~5–30 ms of sync latency per layer across 40 layers; only viable for async background batching. |
-| **3× NVIDIA DGX Spark** (384GB pooled, 819 GB/s) | **200GbE ConnectX-7 RDMA** (~32K practical ctx) | **38–51 tok/s** (~38–51 / agent) | **~62–75 tok/s** (~31–38 / agent) | **~75–95 tok/s** (~19–24 / agent) | **~95–120 tok/s** (~8–15 / agent) | **Capacity-tight for 1M:** Measured MiaAI-Lab anchor shows 75–85 tok/s aggregate at 2–4 streams; 384 GB leaves modest headroom for long bursts. |
-| **4× NVIDIA DGX Spark** (512GB pooled, 1,092 GB/s) | **200GbE ConnectX-7 RDMA** (Verified 1M ctx) | **88–91 tok/s** prose / **187** code | **~150–175 tok/s** (~75–88 / agent) | **~220–270 tok/s** (~55–68 / agent) | **343–514 tok/s** *(measured @ 16 streams; 21–32/agent)* | **Batched throughput winner:** Holds 16+ simultaneous 240K agents (~3.4 GB total KV) while 4,900–8,663 tok/s prefill keeps multi-agent queues moving. |
-| **3–4× RTX PRO 6000 Blackwell** (288–384GB VRAM + DDR5) | **PCIe 5.0 ×16** + DDR5 Engram offload | **~150–250 tok/s** *(est.)* | **~260–380 tok/s** (~130–190 / agent) | **~380–520 tok/s** (~95–130 / agent) | **~450–650+ tok/s** (~56–81 / agent @ 8) | **Highest single & team velocity:** MoE weights + KV stay in 5.4–7.2 TB/s GDDR7 while host DDR5 serves Engram lookups; 8K–15K+ tok/s prefill. |
+| Context Tier | Qwen4 KV Footprint | `1× RTX 5090 32GB` (~$3.5K) | `1× RTX PRO 6000 96GB` (~$11K) | `1× DGX Spark 128GB` (~$6.5K) | `1× AMD Strix Halo 128GB` (~$3K) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **200K Tokens** | ~18 GB | ❌ **OOM** (18.5 GiB weights + 18 GB KV > 32 GB VRAM) | ✅ **~19 s TTFT** (~56 GB KV free; holds 3× 200K lanes) | ✅ **~34 s TTFT** (~62 GB KV free; holds 4× 200K lanes, ~85 tok/s 1-user) | ✅ **~165 s TTFT** (~62 GB KV free; slow 1.2K tok/s prefill) |
+| **400K Tokens** | ~36 GB | ❌ **OOM** | ✅ **~38 s TTFT** (~38 GB KV free; holds 2× 400K lanes) | ✅ **~68 s TTFT** (~44 GB KV free; holds 2× 400K lanes) | ⚠️ **~330+ s TTFT** (resident, but >5 min cold wait) |
+| **1M Tokens** | ~85–90 GB | ❌ **OOM** | ❌ **OOM** (18.5 GiB + ~88 GB KV > 96 GB VRAM unless quantized KV) | ✅ **~170 s TTFT** (Only single-node non-Mac box that holds full 1M resident) | ⚠️ **~830+ s TTFT** (~14 min cold wait; ~25–30 tok/s w/ KV pressure) |
 
-### Crossover Point: `4× DGX Spark` vs. `2× 256GB M5 Ultra` Under Concurrency
-* **1–2 Concurrent Agents:** A **2× 256GB M5 Ultra Mac Studio ($21,598)** wins single-stream prose (~110 vs. ~88 tok/s) thanks to its 2.46 TB/s aggregate memory bus.
-* **4–16 Concurrent Agents + Heavy Prefill:** **4× DGX Sparks (~$23.4K–$27.8K)** pull ahead whenever multiple coding agents submit simultaneous 50K–200K prompts. With **4,900–8,663 tok/s** cold prefill and **343–514 tok/s** measured 16-stream aggregate output, Blackwell's FP4 tensor cores absorb dense batched MoE reads far more gracefully than Apple Silicon under heavy multi-agent queue pressure.
+* **Prefill vs. Answer Speed Trade-off:** `1× RTX 5090` leads short-context price/performance (**~89–109 tok/s per $1K** at 16K), but fails past 128K. `1× DGX Spark` is the **only single-node non-Mac system** capable of a resident **1M-token Qwen4 session (~170 s cold TTFT)**, though its 273 GB/s bus yields just **~13–17 tok/s per $1K** in decode—roughly one-fifth the decode cost efficiency of a `$5,499` **96GB M5 Ultra Mac Studio (~62–93 tok/s per $1K)**.
+
+---
+
+## 3. Clustered Non-Mac Concurrency on DeepSeek-V4.1-Flash-1214 (1 to 16 Agents & 1M Context)
+
+Because **DeepSeek-V4.1-Flash-1214** compresses its global KV cache to **890 bytes/token** (**~0.21 GB per 240K lane**, **<1 GB at 1M tokens**), 3–4× Spark and 3–4× RTX PRO 6000 clusters are **never KV-capacity-bound**—even at **16 concurrent 240K agents** (~3.4 GB total KV). Instead, per-user speed drops ~1/N while **non-speculative FP4 tensor batching** lifts aggregate output across 8–16 streams:
+
+![Clustered DeepSeek-V4.1-Flash-1214 Concurrency & Price/Performance (1 to 16 Agents)](assets/images/image39.jpg)
+
+| Non-Mac Cluster Config | Interconnect & 1M Ctx Status | Prefill Rate (200K / 1M TTFT) | 1 Agent | 2 Agents | 4 Agents | 8 Agents | 16 Agents & Bottleneck |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **4× AMD Strix Halo** (512GB pooled, 1,024 GB/s) | **USB4 / 10GbE TCP** (1M fits; high latency) | **~800 tok/s** (~250 s / ~1,250 s) | **~24 tok/s** (24 / agent) | **~31 tok/s** (16 / agent) | **~40 tok/s** (9 / agent) | **~48 tok/s** (5 / agent) | **~52 tok/s** (3 / agent) — **TCP/IP all-reduce wall:** 5–30 ms sync penalty per layer across 40 layers cripples interactive concurrency. |
+| **3× NVIDIA DGX Spark** (384GB pooled, 819 GB/s) | **200GbE ConnectX-7 RDMA** (~256K max; tight at 1M) | **~2,000 tok/s** (~100 s @ 200K; tight @ 1M) | **~45 tok/s** (45 / agent) | **~68 tok/s** (34 / agent) | **~85 tok/s** (21 / agent) | **~105 tok/s** (12 / agent) | **~115 tok/s** (7 / agent) — **Measured MiaAI-Lab anchor:** 75–85 tok/s aggregate at 2–4 streams; 384 GB limits ultra-long headroom. |
+| **4× NVIDIA DGX Spark** (512GB pooled, 1,092 GB/s) | **200GbE ConnectX-7 RDMA** (**Verified 1M ctx**) | **4,900–8,663 tok/s** (~30 s / ~145 s) | **88–91** prose / **187** code | **~156 tok/s** (78 / agent) | **~232 tok/s** (58 / agent) | **~336 tok/s** (42 / agent) | **343–514 tok/s** *(measured @ 16 streams; 21–32 / agent)* — **Batch & prefill crossover:** Matches `2× 256GB M5 Ultra` (~16.9 vs. ~15.3 tok/s/$K) at 16 agents. |
+| **3–4× RTX PRO 6000 Blackwell** (288–384GB + DDR5) | **PCIe 5.0 ×16** + DDR5 Engram (**1M ctx**) | **~11,500 tok/s** (~17 s / ~87 s) | **~200 tok/s** (200 / agent) | **~320 tok/s** (160 / agent) | **~450 tok/s** (112 / agent) | **~560 tok/s** (70 / agent) | **~680 tok/s** (42 / agent) — **Fastest overall:** MoE + KV stay in 5.4–7.2 TB/s GDDR7 while DDR5 serves Engram lookups. |

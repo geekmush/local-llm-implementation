@@ -1,37 +1,53 @@
 # 15. Multi-User & Concurrent Agent Scaling on Hybrid Clusters & eGPU Solutions
 
-Combining heterogeneous hardware—such as **NVIDIA DGX Spark (Prefill) + Apple Mac Studio (Decode)** via EXO 1.0 P/D disaggregation, or **external GPUs (eGPUs)** over Thunderbolt 4/5 and OCuLink—changes multi-agent concurrency in two opposing ways: it **eliminates prefill head-of-line blocking** for active decode lanes, while introducing **cross-link KV saturation** and **VRAM capacity ceilings**.
+Combining heterogeneous hardware—such as **NVIDIA DGX Spark (Prefill) + Apple Mac Studio (Decode)** via EXO 1.0 P/D disaggregation, or **external GPUs (eGPUs)** over Thunderbolt 4/5 and OCuLink—changes multi-agent concurrency in two opposing ways: it **eliminates prefill head-of-line blocking** for active decode lanes, while introducing **Ethernet KV bridge saturation** and **VRAM capacity ceilings**.
 
 ---
 
-## 1. How Hybrid P/D Eliminates Prefill Head-of-Line Blocking
+## 1. Hybrid P/D & eGPU Concurrency on Qwen4-35B-A3B (1 to 5 Agents)
 
-In a homogeneous single-node deployment (Section 5), if Agent A submits a 64K-token repository diff while Agents B, C, and D are actively streaming responses, Agent A's compute-bound prefill pass monopolizes the GPU—stalling decode for all three other agents for ~11–21 seconds. **Prefill/Decode (P/D) disaggregation** isolates those workloads onto separate machines:
+In a homogeneous single-node Mac deployment (Section 5), if Agent A submits a 64K-token repository diff while Agents B, C, and D are actively streaming responses, Agent A's compute-bound prefill pass stalls active decode for ~11–21 seconds. **Prefill/Decode (P/D) disaggregation** isolates cold prompts onto the DGX Spark (~6,000 tok/s prefill) while keeping the Mac Studio's 614–1,228.8 GB/s memory bus 100% dedicated to decode:
 
-![How Hybrid P/D Eliminates Prefill Head-of-Line Blocking](assets/images/image39.jpg)
+![Hybrid P/D & eGPU Concurrency Scaling: Qwen4-35B-A3B (Under 64K Prefill Spikes)](assets/images/image40.jpg)
 
-1. **Zero Decode Freeze on the Mac Studio:** The DGX Spark absorbs Agent A's 64K prompt at **5,000–7,000 tok/s** (~9–11 s) while the Mac Studio keeps streaming tokens to Agents B, C, and D at full memory bandwidth (**~140–156 tok/s per agent** on 96GB M5 Ultra).
-2. **The 10GbE KV Bridge Saturation Point (Qwen4-35B-A3B):** A single 10GbE link (~1.2 GB/s) handles 1–2 concurrent 32K Qwen4 KV handoffs cleanly inside the prefill window. However, if **4 agents simultaneously finish 32K–64K prefills** (~12–25 GB combined KV cache), 10GbE saturates for **~10–21 seconds**—creating a network tail queue unless the Mac Studio is upgraded with a Thunderbolt-to-25GbE NIC (~3.0 GB/s).
-3. **Why DeepSeek-V4.1-Flash-1214 Never Saturates 10GbE:** At **890 bytes/token** (FP4 CSA2 KV), even **8 concurrent 128K-token DeepSeek prefills** total **<1 GB** of KV state—crossing 10GbE in **<0.8 seconds**. Its blocker under concurrency is software, not Ethernet: no turnkey runtime currently bridges DeepSeek's CUDA and Metal CSA2 KV formats.
+| Mixed / eGPU Configuration (`Qwen4-35B-A3B`) | Bottleneck & KV Link | Prefill Rate (64K TTFT) | 1 Agent | 2 Agents | 3 Agents | 4 Agents | 5 Agents & Concurrency Limit |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Linux OCuLink RTX PRO 6000 (96GB)** (~\$16.2K, 600W open dock) | PCIe 4.0 ×4 (~7.5 GB/s); **~75 GB free VRAM** | **~13,500 tok/s** (~4.7 s) | **~335 tok/s** (335 / agent) | **~440 tok/s** (220 / agent) | **~530 tok/s** (177 / agent) | **~590 tok/s** (148 / agent) | **~620 tok/s** (124 / agent) — **Fastest single-GPU eGPU:** 1,792 GB/s GDDR7 + 96 GB VRAM handles 4–5 parallel 200K+ lanes, but costs more than **2× 96GB M5 Ultras**. |
+| **Tier A2: 1× DGX Spark + 1× 96GB M5 Ultra** (~\$12.4K) | 10GbE / 25GbE KV bridge; **~50+ GB Studio KV** | **~6,000 tok/s** (~11 s; zero decode stall) | **~335 tok/s** (335 / agent) | **~425 tok/s** (213 / agent) | **~468 tok/s** (156 / agent) | **~492 tok/s** (123 / agent) | **~512 tok/s** (102 / agent) — **Best mixed Qwen4 team setup:** Sustains ~45% higher per-agent speed than a standalone M5 Ultra during 64K cold-prompt bursts. |
+| **Linux TB5/OCuLink RTX PRO 5000 (48GB)** (~\$7.9K, 300W) | TB5 (6.5 GB/s) / OCuLink; **~27 GB free VRAM** | **~9,500 tok/s** (~6.7 s) | **~260 tok/s** (260 / agent) | **~305 tok/s** (153 / agent) | **~338 tok/s** (113 / agent) | **~360 tok/s** (90 / agent) | **~375 tok/s** (75 / agent) — **Cleanest closed-enclosure eGPU:** 300W TDP fits sealed TB4/TB5 docks and clears the 32GB wall up to 200K context. |
+| **Linux OCuLink RTX 5090 (32GB)** (~\$3.5K, 575W open dock) | PCIe 4.0 ×4 (~7.5 GB/s); **~11 GB free VRAM** | **~10,500 tok/s** (~6.1 s) | **~285 tok/s** (285 / agent) | **~325 tok/s** (163 / agent) | **~352 tok/s** (117 / agent) | **~365 tok/s** (91 / agent @ 16K) | **~330 tok/s** (66 / agent) — **Hard 32GB VRAM cliff:** Fast at 1–4 short 16K lanes, then spills KV across OCuLink past ~11 GB total KV. |
+| **Tier A1: 1× DGX Spark + 1× 64GB M5 Max** (~\$10.7K) | 10GbE KV bridge; **~20 GB Studio KV** | **~6,000 tok/s** (~11 s; zero decode stall) | **~242 tok/s** (242 / agent) | **~280 tok/s** (140 / agent) | **~302 tok/s** (101 / agent) | **~315 tok/s** (79 / agent @ 16K) | **~320 tok/s** (64 / agent @ 16K) — **Decode-capacity capped:** Prefill isolation works well for short lanes, but 64GB M5 Max caps deep context at **1× 240K lane**. |
+| **Linux TB5/OCuLink RTX A6000 (48GB, Used)** (~\$5.1K, 300W) | TB5 / OCuLink; **~27 GB free VRAM** | **~5,500 tok/s** (~11.6 s) | **~165 tok/s** (165 / agent) | **~195 tok/s** (98 / agent) | **~215 tok/s** (72 / agent) | **~230 tok/s** (58 / agent) | **~240 tok/s** (48 / agent) — **Budget 48GB eGPU:** Pre-owned Ampere cards unlock 200K context for ~\$5.1K, but 768 GB/s bus trails RTX 5090 & M5 Ultra. |
+| **macOS TB4 / TB5 eGPU (32–96 GB Direct to Mac)** | TB4 (4 GB/s) / TB5 (6.5 GB/s); **No CUDA / TinyGPU** | ❌ **Blocked** | ❌ **Blocked** | ❌ **Blocked** | ❌ **Blocked** | ❌ **Blocked** | ❌ **Unusable:** macOS lacks CUDA, `ExLlamaV3`, and an MLX KV handoff regardless of VRAM or TB4 vs. TB5. |
 
 ---
 
-## 2. Mixed Platform & eGPU Concurrency Matrix (1 to 4+ Agents)
+## 2. Long-Context Scaling (200K–1M Tokens), Ethernet Saturation & Price/Performance
 
-![Mixed Platform & eGPU Concurrency Matrix (1 to 4+ Agents)](assets/images/image40.jpg)
+Under multi-agent concurrency at **200K, 400K, and 1M tokens**, a single **10GbE link (~1.2 GB/s)** becomes the secondary bottleneck for **Qwen4-35B-A3B**: if 4 agents simultaneously finish 32K–64K prefills (~12–25 GB combined KV), 10GbE queues for ~10–21 seconds, making a **Thunderbolt-to-25GbE NIC (~3.0 GB/s)** worthwhile on Tier A2. Meanwhile, stepping up to **48 GB–96 GB workstation eGPUs** unlocks **200K–400K context** on Linux, but December 2026 GPU pricing (~\$7.9K–\$16.2K) cuts **Price-to-Performance (`tok/s per $1,000`)** down to **~21–48 tok/s per \$1K**—well below a standalone **96GB M5 Ultra (\$5,499; ~56–63 tok/s per \$1K)**:
 
-| Mixed / eGPU Configuration & Model | Bottleneck & KV Link | 1 Agent | 2 Concurrent Agents | 4 Concurrent Agents | 5+ Agents & 240K Context Limit |
+![Hybrid P/D Long-Context TTFT (32K–1M) & Price/Performance: Qwen4-35B-A3B](assets/images/image41.jpg)
+
+| Context Tier (`Qwen4-35B-A3B`) | KV Payload & Transfer | `Tier A2: 1× Spark + 96GB Ultra` (\$12.4K, 25GbE) | `RTX PRO 5000 48GB` (~\$7.9K) / `RTX A6000 48GB` (~\$5.1K) | `RTX PRO 6000 96GB` (~\$16.2K) | `RTX 5090 32GB` (~\$3.5K) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Tier A1: 1× DGX Spark + 1× 64GB M5 Max** (`Qwen4-35B-A3B`, ~\$10.7K) | 10GbE KV bridge; **~20 GB Studio KV** | **~242 tok/s** (Zero stall; ~6 s 32K TTFT) | **~280 tok/s** (~140 / agent) | **~315 tok/s** (~79 / agent @ 16K) | **Capacity-capped on decode node:** Prefill isolation works well for 1–4 short lanes, but 64GB M5 Max still caps deep context at **1× 240K lane**. |
-| **Tier A2: 1× DGX Spark + 1× 96GB M5 Ultra** (`Qwen4-35B-A3B`, ~\$12.4K) | 10GbE / 25GbE KV bridge; **~50+ GB Studio KV** | **~335 tok/s** (Zero stall; ~6 s 32K TTFT) | **~425 tok/s** (~213 / agent) | **~492 tok/s** (~123 / agent) | **Best mixed Qwen4 team setup:** Holds **2–3× 240K lanes** while Spark absorbs heavy cold prompts; add 25GbE if 4+ agents burst 64K prompts together. |
-| **Tier B1/B2: 2× Sparks + 1× 512GB or 2× 256GB Ultra** (`DeepSeek-V4.1`, ~\$35.5K–\$36.2K) | 10GbE (<0.8 s @ 8× 128K); **Experimental CUDA↔Metal** | **57–152 tok/s** | **~100–190 tok/s** (~50–95 / agent) | **~160–240 tok/s** (~40–60 / agent) | **Impractical vs. homogeneous:** Holds 8+ 240K lanes easily, but lacks turnkey CSA2 bridge and costs ~\$14K more than **2× 256GB M5 Ultra (\$21.6K)**. |
-| **Linux OCuLink eGPU (RTX 5090 32GB) + Mac Studio P/D** (`Qwen4-35B-A3B`) | OCuLink (7.5 GB/s) + 10GbE; **32GB eGPU wall** | **~242–335 tok/s** (~8.7K–14K/s prefill) | **~280–425 tok/s** (~140–213 / agent) | **~315–492 tok/s** *(prefill-queued past 32GB)* | **Requires Linux/Win host:** macOS lacks OCuLink/CUDA. 32GB VRAM caps batched prefill at ~3–4 short 16K lanes or 1× 128K lane. |
-| **Standalone Linux OCuLink eGPU (RTX 5090 32GB)** (`Qwen4-35B-A3B`, no Mac) | PCIe 4.0 ×4 (~7.5 GB/s); **~11 GB free VRAM** | **~270–300 tok/s** (~270–300 / agent) | **~310–340 tok/s** (~155–170 / agent) | **~340–380 tok/s** (~85–95 / agent @ 16K) | **Hard VRAM cliff:** 18.5 GiB EXL3 weights leave ~11 GB for KV; 240K contexts spill across OCuLink and collapse throughput. |
-| **macOS TB4 / TB5 eGPU (RTX 5090 / 3090 Direct to Mac)** (`Qwen4` or `DeepSeek`) | TB4 (4 GB/s) / TB5 (6.5 GB/s); **No CUDA / TinyGPU only** | ❌ **Blocked** (`Qwen4` P/D) / **~2–8 tok/s** (`DeepSeek`) | ❌ **Unusable** | ❌ **Unusable** (<1–2 tok/s) | **Fails across all transports:** Neither TB4, TB5, nor OCuLink enables multi-agent eGPU acceleration on macOS. |
+| **200K Tokens** | ~18 GB KV (~6 s @ 25GbE, pipelined) | ✅ **~35 s TTFT** — ~56 GB free Studio KV holds parallel lanes | ✅ **~24 s** (`PRO 5000`) / **~42 s** (`A6000`) — Tight (~27 GB free VRAM; 1 deep lane) | ✅ **~19 s TTFT** — ~75 GB free VRAM holds 3–4× 200K lanes | ❌ **OOM** (18.5 GiB + 18 GB > 32 GB) |
+| **400K Tokens** | ~36 GB KV (~12 s @ 25GbE, pipelined) | ✅ **~70 s TTFT** — ~38 GB free Studio KV holds 1× 400K + short agents | ❌ **OOM** (54.5 GB > 48 GB VRAM) | ✅ **~38 s TTFT** — ~39 GB free VRAM holds 1× 400K + short agents | ❌ **OOM** |
+| **1M Tokens** | ~88 GB KV (~30 s @ 25GbE) | ⚠️ **~175 s TTFT** (Requires quantized KV or `128GB Max` / `2× 64GB Max` decode node) | ❌ **OOM** | ❌ **OOM** (~106.5 GB > 96 GB VRAM) | ❌ **OOM** |
 
 ---
 
-## 3. Practical Concurrency Recommendations for Mixed & eGPU Setups
+## 3. Mixed Platform & eGPU Concurrency on DeepSeek-V4.1-Flash-1214 (1 to 8 Agents & 1M Context)
 
-* **When Mixed Spark + Mac Studio Makes Sense:** If you already own **1× DGX Spark** and **1× 96GB M5 Ultra Mac Studio**, running **EXO 1.0 P/D disaggregation** for **Qwen4-35B-A3B** gives a 2–4 agent team the best of both worlds—1.2 TB/s decode velocity with zero prefill head-of-line stalls. Upgrade the Mac Studio side to **25GbE** if 4+ agents regularly submit 64K+ cold prompts simultaneously.
-* **When to Avoid Mixed Hardware:** Do not buy a hybrid Spark + Studio cluster from scratch for **DeepSeek-V4.1-Flash-1214**, and do not buy an **eGPU enclosure** expecting multi-agent scaling on macOS. For dedicated DeepSeek multi-agent serving, **2× 256GB M5 Ultra (\$21,598)** or **4× DGX Sparks (~\$23.4K–\$27.8K)** are faster, cheaper, and require zero custom cross-vendor KV bridging; if you already own mixed boxes, dedicate the secondary machine to **RAG indexing, embeddings, and reranking**.
+For **DeepSeek-V4.1-Flash-1214**, **890 B/tok** FP4 KV means **8 concurrent 128K prefills** total **<1 GB** (<0.8 s on 10GbE), so Ethernet never saturates. However, comparing **per-user answer speed** and **tok/s per $1,000** against a homogeneous **2× 256GB M5 Ultra (\$21,598)** shows why neither hybrid Spark + Studio pairs nor eGPUs make sense for DeepSeek:
+
+![Mixed Platform & eGPU Concurrency vs. Price/Performance: DeepSeek-V4.1-Flash-1214](assets/images/image42.jpg)
+
+| Mixed / eGPU Config (`DeepSeek-V4.1`) | 200K / 1M Cold TTFT | 1 Agent | 2 Agents | 4 Agents | 8 Agents | Price/Perf & Practicality |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Tier B2: 2× Sparks + 2× 256GB Ultra** (\$35.5K, *Experimental*) | **~66 s / ~265 s** (~3K/s prefill; <0.8 s KV) | **~130 tok/s** (130 / agent) | **~180 tok/s** (90 / agent) | **~230 tok/s** (58 / agent) | **~280 tok/s** (35 / agent) | **~3.7–7.9 tok/s per \$1K** — Matches `2× 256GB Ultra` speed at 2–8 agents, but costs ~\$14K more and lacks a turnkey CUDA↔Metal CSA2 KV bridge. |
+| **Tier B1: 2× Sparks + 1× 512GB Ultra** (\$36.2K, *Experimental*) | **~66 s / ~265 s** (~3K/s prefill; <0.8 s KV) | **~68 tok/s** (68 / agent) | **~105 tok/s** (53 / agent) | **~145 tok/s** (36 / agent) | **~185 tok/s** (23 / agent) | **~1.9–5.1 tok/s per \$1K** — Single Ultra SSD-Engram limits decode; **homogeneous `2× 256GB Ultra` (\$21.6K)** delivers ~1.7× better tok/s per \$1K. |
+| **Any eGPU (TB4 / TB5 / OCuLink)** (RTX 3090 / 5090 / PRO 6000) | **>1,000 s** (Weight-streaming) | **~2–8 tok/s** (2–8 / agent) | **~4–6 tok/s** (2–3 / agent) | **~3–4 tok/s** (~1 / agent) | **~2 tok/s** (<1 / agent) | **~0.3–1.4 tok/s per \$1K** — Streaming ~140–260 GB over 4–7.5 GB/s cables starves every agent regardless of transport. |
+
+### Practical Summary
+* **Use Hybrid P/D (`1× Spark + 1× 96GB M5 Ultra`) for Qwen4-35B-A3B** only if you already own both machines and run 2–4 concurrent coding agents with frequent 64K–400K cold prompts (add a **25GbE** link if 4+ agents burst together).
+* **Use Homogeneous Clusters for DeepSeek-V4.1-Flash-1214:** **2× 256GB M5 Ultra (\$21,598)** or **4× DGX Sparks (~\$23.4K–\$27.8K)** beat hybrid pairs on cost, simplicity, and price-to-performance—while eGPUs fail multi-agent DeepSeek concurrency over every transport.
